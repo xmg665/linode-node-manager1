@@ -15,6 +15,11 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.23'
+      - name: Check tag matches appVersion
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#release/}"
+          grep -qx "var appVersion = \"${tag}\"" version.go || { echo "version.go appVersion does not match ${tag}; bump it before releasing" >&2; exit 1; }
       - name: Build Linux amd64 and arm64 packages
         shell: bash
         run: |
