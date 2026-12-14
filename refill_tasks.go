@@ -772,8 +772,9 @@ func (s *Server) refillAccountInUse(account string) (int, error) {
 	return 0, nil
 }
 
-// refillInstanceInUse reports the task that serves traffic from, is creating,
-// or retired the instance. Deleting it outside the task breaks recovery.
+// refillInstanceInUse reports the task that serves traffic from, or is
+// creating, the instance. Deleting it outside the task breaks recovery.
+// Retired instances may be deleted: removing them is the intended cleanup.
 func (s *Server) refillInstanceInUse(account string, id int) (string, error) {
 	if s.credentials == nil {
 		return "", nil
