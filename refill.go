@@ -543,8 +543,10 @@ func (s *Server) finishRefill(ctx context.Context, st *RefillState) error {
 		return errors.New("DNS 切换未全部完成；保留两台实例，请核对解析后恢复")
 	}
 	oldAccount, oldID := st.CurrentAccount, st.CurrentID
+	retiredIndex := -1
 	if oldID > 0 && (oldID != p.ID || oldAccount != p.Account) {
 		st.Retired = append(st.Retired, RefillRetired{Account: oldAccount, ID: oldID, IP: st.CurrentIP})
+		retiredIndex = len(st.Retired) - 1
 	}
 	st.CurrentAccount = p.Account
 	st.CurrentID = p.ID
@@ -564,12 +566,13 @@ func (s *Server) finishRefill(ctx context.Context, st *RefillState) error {
 	if err := s.saveRefill(st, "接替成功，新 IP="+publicIP(instance)+"；旧实例未删除"); err != nil {
 		return err
 	}
-	if oldID > 0 && st.Config.OldPolicy == "shutdown" {
+	// Only shut down a machine that was actually retired here; never the new one.
+	if retiredIndex >= 0 && st.Config.OldPolicy == "shutdown" {
 		// New service is verified before asking Linode to stop the previous one.
 		if err := s.ipJSON(ctx, oldAccount, "POST", fmt.Sprintf("/linode/instances/%d/shutdown", oldID), map[string]any{}, nil); err != nil {
 			return s.saveRefill(st, "新机已接替，但旧账号无法确认关机；旧机可能继续计费，请人工处理")
 		}
-		st.Retired[len(st.Retired)-1].ShutdownRequested = true
+		st.Retired[retiredIndex].ShutdownRequested = true
 		return s.saveRefill(st, "旧机 #"+strconv.Itoa(oldID)+" 关机请求已接受；关机仍收取实例费用")
 	}
 	return nil

@@ -98,24 +98,10 @@ func (s *Server) accountBulkAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			unique[id] = true
 		}
-		tasks, err := s.listRefillTasks()
-		if err != nil {
-			fail(w, 500, "无法核对补机任务占用，未删除")
-			return
-		}
-		for _, task := range tasks {
-			claims := refillClaimedAccounts(task)
-			for id := range unique {
-				if claims[id] {
-					fail(w, 409, fmt.Sprintf("账号 %s 正被补机任务 %s 占用，整批未删除", id, task.Name))
-					return
-				}
-				for _, queued := range task.Config.Accounts {
-					if queued == id {
-						fail(w, 409, fmt.Sprintf("账号 %s 仍在补机任务 %s 的账号队列中，整批未删除", id, task.Name))
-						return
-					}
-				}
+		for id := range unique {
+			if status, err := s.refillAccountInUse(id); err != nil {
+				fail(w, status, err.Error()+"，整批未删除")
+				return
 			}
 		}
 		for id := range unique {

@@ -272,14 +272,7 @@ func (s *Server) runDirectIPChange(ctx context.Context, op *IPChange) (runErr er
 		}
 		if err := s.verifyDirectIPv4(ctx, account, original, newIP, op.CheckPort); err != nil {
 			s.ipJobLog(op, "新地址连接验证失败，尝试保留并恢复旧地址。")
-			if stopErr := s.ipJSON(ctx, account, "POST", fmt.Sprintf("/linode/instances/%d/shutdown", original.ID), map[string]any{}, nil); stopErr == nil {
-				_, _ = s.waitIPInstance(ctx, account, original.ID, func(i Instance) bool { return i.Status == "offline" })
-				_ = s.removeDirectIPv4(context.WithoutCancel(ctx), op, newIP, iface)
-				if iface != nil {
-					_ = s.updatePublicLinodeIPv4(context.WithoutCancel(ctx), account, original.ID, *iface, []interfaceIPv4Address{{Address: oldIP, Primary: true}})
-				}
-				_, _ = s.bootAfterIPChange(context.WithoutCancel(ctx), account, original.ID, true, oldIP)
-			}
+			s.rollbackCandidateIPv4(ctx, op, original.ID, oldIP, newIP, iface)
 			return err
 		}
 		if op.ChinaProbe {
@@ -287,14 +280,7 @@ func (s *Server) runDirectIPChange(ctx context.Context, op *IPChange) (runErr er
 			s.ipJobLog(op, fmt.Sprintf("新 IP 国内 TCP/%d 检测：%s", op.CheckPort, strings.TrimSpace(output)))
 			if probeErr != nil {
 				s.ipJobLog(op, "候选 IP 未通过所选国内探测；尝试移除候选地址并恢复旧 IP。")
-				if stopErr := s.ipJSON(context.WithoutCancel(ctx), account, "POST", fmt.Sprintf("/linode/instances/%d/shutdown", original.ID), map[string]any{}, nil); stopErr == nil {
-					_, _ = s.waitIPInstance(context.WithoutCancel(ctx), account, original.ID, func(i Instance) bool { return i.Status == "offline" })
-					_ = s.removeDirectIPv4(context.WithoutCancel(ctx), op, newIP, iface)
-					if iface != nil {
-						_ = s.updatePublicLinodeIPv4(context.WithoutCancel(ctx), account, original.ID, *iface, []interfaceIPv4Address{{Address: oldIP, Primary: true}})
-					}
-					_, _ = s.bootAfterIPChange(context.WithoutCancel(ctx), account, original.ID, true, oldIP)
-				}
+				s.rollbackCandidateIPv4(ctx, op, original.ID, oldIP, newIP, iface)
 				return fmt.Errorf("新 IP 未通过国内 TCP/%d 检查，旧 IP 已保留：%w", op.CheckPort, probeErr)
 			}
 		}
@@ -350,4 +336,32 @@ func (s *Server) runDirectIPChange(ctx context.Context, op *IPChange) (runErr er
 		s.ipJobLog(op, "没有选择节点绑定，DNS 未自动更新。")
 	}
 	return nil
+}
+
+// rollbackCandidateIPv4 removes a rejected candidate address and boots the
+// machine on its old IPv4. It ignores cancellation so a pause cannot leave the
+// machine half-switched, and logs every step that could not be confirmed.
+func (s *Server) rollbackCandidateIPv4(ctx context.Context, op *IPChange, id int, oldIP, newIP string, iface *publicLinodeInterface) {
+	recovery := context.WithoutCancel(ctx)
+	account := op.Job.AccountID
+	if err := s.ipJSON(recovery, account, "POST", fmt.Sprintf("/linode/instances/%d/shutdown", id), map[string]any{}, nil); err != nil {
+		s.ipJobLog(op, "回滚停机失败，候选 IP 仍在原机上，请在 Linode 核对："+err.Error())
+		return
+	}
+	if _, err := s.waitIPInstance(recovery, account, id, func(i Instance) bool { return i.Status == "offline" }); err != nil {
+		s.ipJobLog(op, "回滚等待停机未确认："+err.Error())
+	}
+	if err := s.removeDirectIPv4(recovery, op, newIP, iface); err != nil {
+		s.ipJobLog(op, err.Error())
+	}
+	if iface != nil {
+		if err := s.updatePublicLinodeIPv4(recovery, account, id, *iface, []interfaceIPv4Address{{Address: oldIP, Primary: true}}); err != nil {
+			s.ipJobLog(op, "回滚恢复旧主地址未确认："+err.Error())
+		}
+	}
+	if _, err := s.bootAfterIPChange(recovery, account, id, true, oldIP); err != nil {
+		s.ipJobLog(op, "回滚后以旧 IP 开机未确认，请在 Linode 核对："+err.Error())
+		return
+	}
+	s.ipJobLog(op, "候选 IP 已移除，原机已用旧 IP "+oldIP+" 恢复开机。")
 }

@@ -564,6 +564,7 @@ func (s *Server) ipChangeAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	s.pruneIPChangeRecords()
 	jobID := "ip-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	op := &IPChange{Job: Job{ID: jobID, Kind: "ip_change", Status: "queued", InstanceID: id, TargetID: in.NodeID, AccountID: account, OldIP: in.ExpectedIP}, Original: instance, CheckPort: in.CheckPort, CheckChinaOriginal: in.CheckChinaOriginal, ChinaProbe: in.ChinaProbe, ChinaProvider: chinaProvider}
 	op.UseProxy, _ = r.Context().Value(proxyContextKey{}).(bool)
@@ -685,7 +686,7 @@ func (s *Server) ipChangeListAPI(w http.ResponseWriter, r *http.Request) {
 			jobs[i].Status = "interrupted"
 		}
 	}
-	sort.Slice(jobs, func(i, j int) bool { return jobs[i].ID > jobs[j].ID })
+	sort.Slice(jobs, func(i, j int) bool { return ipJobTime(jobs[i].ID) > ipJobTime(jobs[j].ID) })
 	if len(jobs) > 20 {
 		jobs = jobs[:20]
 	}
@@ -720,4 +721,82 @@ func (s *Server) syncBoundDDNS(ctx context.Context, account string, target int, 
 		ready = true
 	}
 	return ready, log, nil
+}
+
+// ipChangeRecordsKept bounds the encrypted IP-change history. Continuous
+// automatic IP retries create a record every round; without a bound the
+// credential file (rewritten on every save) grows without limit.
+const ipChangeRecordsKept = 50
+
+func ipJobTime(id string) int64 {
+	index := strings.LastIndex(id, "-")
+	if index < 0 {
+		return 0
+	}
+	value, err := strconv.ParseInt(id[index+1:], 36, 64)
+	if err != nil {
+		return 0
+	}
+	return value
+}
+
+// pruneIPChangeRecords drops the oldest finished IP-change records. Records
+// that are still running or whose temporary helper has not been cleaned are
+// always kept so cleanup and duplicate-job guards keep working.
+func (s *Server) pruneIPChangeRecords() {
+	if s.credentials == nil {
+		return
+	}
+	s.mu.RLock()
+	live := map[string]bool{}
+	for id, job := range s.jobs {
+		if job.Status == "queued" || job.Status == "running" {
+			live[id] = true
+		}
+	}
+	s.mu.RUnlock()
+	type record struct {
+		key, id string
+		at      int64
+	}
+	store := s.credentials
+	store.mu.Lock()
+	finished := []record{}
+	for key, value := range store.accounts {
+		if !strings.HasPrefix(key, "ip-job-") {
+			continue
+		}
+		var op IPChange
+		// A stored queued/running record that is not live was interrupted by a
+		// restart; it may be pruned like any finished record.
+		if json.Unmarshal([]byte(value.Token), &op) != nil || live[op.Job.ID] || (op.HelperID > 0 && !op.HelperCleaned) {
+			continue
+		}
+		finished = append(finished, record{key: key, id: op.Job.ID, at: ipJobTime(op.Job.ID)})
+	}
+	if len(finished) <= ipChangeRecordsKept {
+		store.mu.Unlock()
+		return
+	}
+	sort.Slice(finished, func(i, j int) bool { return finished[i].at > finished[j].at })
+	removed := map[string]storedAccount{}
+	for _, item := range finished[ipChangeRecordsKept:] {
+		removed[item.key] = store.accounts[item.key]
+		delete(store.accounts, item.key)
+	}
+	if err := store.saveLocked(); err != nil {
+		for key, value := range removed {
+			store.accounts[key] = value
+		}
+		store.mu.Unlock()
+		return
+	}
+	store.mu.Unlock()
+	s.mu.Lock()
+	for _, item := range finished[ipChangeRecordsKept:] {
+		if job, ok := s.jobs[item.id]; ok && job.Status != "queued" && job.Status != "running" {
+			delete(s.jobs, item.id)
+		}
+	}
+	s.mu.Unlock()
 }
