@@ -207,11 +207,13 @@ func (s *Server) accountToken(id string) (string, error) {
 func (s *Server) linodeFor(ctx context.Context, accountID, method, path string, payload io.Reader) ([]byte, int, error) {
 
 	strict, _ := ctx.Value(isolationContextKey{}).(bool)
-	if strict || s.isolationEnabled() {
+	if strict || s.isolationEnabled() || s.proxyLocked(accountID) {
 		if _, err := s.verifyAccountEgress(ctx, accountID); err != nil {
 			return nil, 503, err
 		}
 		ctx = useProxyContext(ctx, true)
+	} else if s.proxyMode(accountID) == "direct" {
+		ctx = useProxyContext(ctx, false)
 	}
 	token, err := s.accountToken(accountID)
 	if err != nil {

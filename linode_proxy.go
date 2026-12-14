@@ -188,15 +188,41 @@ func (s *Server) linodeProxyAPI(w http.ResponseWriter, r *http.Request) {
 				poolID = strings.TrimPrefix(binding, "pool:")
 			}
 		}
-		send(w, 200, map[string]any{"configured": ok, "address": address, "pool_id": poolID, "enabled": ok && s.proxyEnabled(account)})
+		mode, strict := s.proxyMode(account), s.isolationEnabled()
+		enabled := ok && (strict || mode == "always" || (mode == "manual" && s.proxyEnabled(account)))
+		send(w, 200, map[string]any{"configured": ok, "address": address, "pool_id": poolID, "enabled": enabled, "mode": mode, "global_strict": strict})
 		return
 	case "PUT":
 		var in struct {
-			URL     string `json:"url"`
-			Enabled *bool  `json:"enabled"`
+			URL     string  `json:"url"`
+			Enabled *bool   `json:"enabled"`
+			Mode    *string `json:"mode"`
 		}
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&in) != nil {
 			fail(w, 400, "Invalid proxy configuration")
+			return
+		}
+		if in.URL == "" && in.Mode != nil {
+			mode := *in.Mode
+			if mode != "manual" && mode != "always" && mode != "direct" {
+				fail(w, 400, "代理方式只支持每次选择、总是代理或直连")
+				return
+			}
+			if mode == "always" {
+				if _, ok := s.proxyURL(account); !ok {
+					fail(w, 400, "请先给这个账号绑定代理，再设为总是代理")
+					return
+				}
+			}
+			if err := s.saveRootPassword("linode-proxy-mode-"+account, 0, "Proxy mode", mode); err != nil {
+				fail(w, 500, "代理方式保存失败")
+				return
+			}
+			send(w, 200, map[string]any{"saved": true, "mode": mode})
+			return
+		}
+		if in.URL == "" && in.Enabled != nil && s.proxyMode(account) != "manual" {
+			fail(w, 409, "该账号的代理方式不是“每次选择”，请先修改代理方式")
 			return
 		}
 		if in.URL == "" && in.Enabled != nil {
@@ -273,6 +299,28 @@ func safeProxyFailure(err error) string {
 	}
 }
 
+// Per-account proxy modes:
+//
+//	"manual": the per-operation checkbox decides (remembered per account)
+//	"always": always use the bound proxy, with egress checks
+//	"direct": never use a proxy for this account's panel operations
+//
+// Refill tasks and the global strict switch always force the proxy.
+func (s *Server) proxyMode(account string) string {
+	if s.credentials == nil {
+		return "manual"
+	}
+	if account == "" {
+		account = "legacy"
+	}
+	value, _ := s.credentials.token("linode-proxy-mode-" + account + "/0")
+	if value == "always" || value == "direct" {
+		return value
+	}
+	return "manual"
+}
+func (s *Server) proxyLocked(account string) bool { return s.proxyMode(account) == "always" }
+
 func (s *Server) proxyEnabled(account string) bool {
 	if s.credentials == nil {
 		return false
@@ -326,20 +374,25 @@ func (s *Server) clearProxyConfig(account string) error {
 	store := s.credentials
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	key, enabledKey := "linode-proxy-"+account+"/0", "linode-proxy-enabled-"+account+"/0"
+	key, enabledKey, lockKey := "linode-proxy-"+account+"/0", "linode-proxy-enabled-"+account+"/0", "linode-proxy-mode-"+account+"/0"
 	previous, exists := store.accounts[key]
 	previousEnabled, enabledExists := store.accounts[enabledKey]
-	if !exists && !enabledExists {
+	previousLock, lockExists := store.accounts[lockKey]
+	if !exists && !enabledExists && !lockExists {
 		return nil
 	}
 	delete(store.accounts, key)
 	delete(store.accounts, enabledKey)
+	delete(store.accounts, lockKey)
 	if err := store.saveLocked(); err != nil {
 		if exists {
 			store.accounts[key] = previous
 		}
 		if enabledExists {
 			store.accounts[enabledKey] = previousEnabled
+		}
+		if lockExists {
+			store.accounts[lockKey] = previousLock
 		}
 		return err
 	}
