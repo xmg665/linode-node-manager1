@@ -54,15 +54,20 @@ func TestBrowserPOSTOriginProtection(t *testing.T){
   if got.Code!=tc.want{t.Errorf("origin=%q type=%q expected=%d got=%d body=%s",tc.origin,tc.ctype,tc.want,got.Code,got.Body.String())}
  }
 }
-func TestRepeatedLoginFailuresDoNotLockOut(t *testing.T){
+func TestRepeatedLoginFailuresBlockOnlyThatAddress(t *testing.T){
  t.Setenv("ADMIN_USERNAME","operator")
  t.Setenv("ADMIN_PASSWORD","very-strong-test-password")
  t.Setenv("ADMIN_TOKEN","api-token")
  h:=newHandler(testServer(http.DefaultClient))
  wrong:="Basic "+base64.StdEncoding.EncodeToString([]byte("operator:invalid-password"))
- for i:=0;i<20;i++{if w:=authRequest(h,"GET","/api/health",wrong,"","");w.Code!=401{t.Fatalf("attempt %d: %d",i,w.Code)}}
+ for i:=0;i<loginFailLimit;i++{if w:=authRequest(h,"GET","/api/health",wrong,"","");w.Code!=401{t.Fatalf("attempt %d: %d",i,w.Code)}}
  good:="Basic "+base64.StdEncoding.EncodeToString([]byte("operator:very-strong-test-password"))
- if w:=authRequest(h,"GET","/api/health",good,"","");w.Code!=200||w.Header().Get("Retry-After")!=""{t.Fatalf("valid login after repeated failures expected 200, got %d",w.Code)}
+ // The guessing address is blocked, even for a correct password.
+ if w:=authRequest(h,"GET","/api/health",good,"","");w.Code!=429||w.Header().Get("Retry-After")==""{t.Fatalf("blocked address expected 429, got %d",w.Code)}
+ // Other addresses are not locked out by someone else's guessing.
+ r:=httptest.NewRequest("GET","/api/health",nil);r.RemoteAddr="198.51.100.7:4000";r.Header.Set("Authorization",good)
+ w:=httptest.NewRecorder();h.ServeHTTP(w,r)
+ if w.Code!=200{t.Fatalf("valid login from another address expected 200, got %d",w.Code)}
 }
 func TestValidateAdminConfig(t *testing.T){
  for _,tc:=range []struct{name,user,password,token string;valid bool}{

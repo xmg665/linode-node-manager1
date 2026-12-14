@@ -38,7 +38,7 @@ curl -i --max-time 5 http://服务器IPv4:端口/错误路径
 - 浏览器使用账号密码表单登录，支持自动填充、记住登录 30 天及退出（公网必须使用 HTTPS）；自动化 API 仍支持 `Authorization: Bearer ADMIN_TOKEN`
 
 ## 暂未移植 / 局限
-机器模式安装和持久化任务历史尚未实现；当前监控快照与安装任务保存在内存中，进程重启后丢失。监控每轮最多并发探测 6 台。没有历史图表或外部独立监控；累计流量是所选网卡自计数器启动以来的数据，不是 Linode 月度账单配额，瞬时速率也可能受 250 毫秒采样窗口影响；管理服务器自身离线时无法发送告警。
+机器模式安装尚未实现。安装、开机和换 IP 任务记录保存在 `/data/jobs.json`（保留最近 200 条、7 天），重启后仍可查看，重启时未完成的任务显示为“已中断”；监控快照仍只在内存中。监控每轮最多并发探测 6 台。没有历史图表或外部独立监控；累计流量是所选网卡自计数器启动以来的数据，不是 Linode 月度账单配额，瞬时速率也可能受 250 毫秒采样窗口影响；管理服务器自身离线时无法自己告警；可设置 `HEARTBEAT_URL`（如 healthchecks.io，停止收到心跳时由对方告警）或 `TG_HEARTBEAT_HOURS`（定时 Telegram 报平安）。
 
 ## Debian 12 / Docker
 ```bash
@@ -66,7 +66,7 @@ docker compose --profile public logs --tail=100 caddy manager
 
 可选：如果已有 HTTPS 反向代理，继续使用默认 Docker Compose 服务并把代理指向 `127.0.0.1:8000`，转发原始 Host / HTTPS 请求头。
 
-登录页支持浏览器密码管理器保存账号密码；勾选“记住登录”后通过 HttpOnly Cookie 保持 30 天会话，密码不写入 localStorage。不勾选时使用最长 12 小时的浏览器会话。页面可退出登录，修改管理员密码会使旧会话失效。登录失败不会按次数锁定。若公网可访问，请额外优先启用 VPN / IP 白名单。
+登录页支持浏览器密码管理器保存账号密码；勾选“记住登录”后通过 HttpOnly Cookie 保持 30 天会话，密码不写入 localStorage。不勾选时使用最长 12 小时的浏览器会话。页面可退出登录，修改管理员密码会使旧会话失效。同一来源 IP 15 分钟内输错 5 次会被暂停登录 15 分钟（其他 IP 不受影响；经内置 Caddy 访问时按真实客户端 IP 计算）。若公网可访问，请额外优先启用 VPN / IP 白名单。
 
 如果 HTTPS 登录提示“登录来源无效”，检查反向代理是否保留原始 Host（Nginx 可设置 `proxy_set_header Host $http_host;`）。当代理必须改写 Host 时，在 manager 服务的 `.env` 中将 `PANEL_DOMAIN` 设为浏览器访问的实际域名（例如 `ld.seox9.com`，非标准 HTTPS 端口需一并填写），然后重建并重启 manager。登录和后续 API 会接受该配置域名的 HTTPS 来源；不会信任客户端提供的 `X-Forwarded-Host`。
 

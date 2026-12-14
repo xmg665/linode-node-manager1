@@ -101,15 +101,14 @@ func (s *Server) saveInstancePassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteInstance(w http.ResponseWriter, r *http.Request) {
-	if !s.refillMu.TryRLock() {
-		fail(w, 409, "补号或账户运维正在运行，请等待")
-		return
-	}
-	defer s.refillMu.RUnlock()
 	account := r.URL.Query().Get("account_id")
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if account == "" || err != nil || id <= 0 {
 		fail(w, 400, "Select an account and valid instance")
+		return
+	}
+	if reason := s.accountOpBlocked(account); reason != "" {
+		fail(w, 409, reason)
 		return
 	}
 	if r.URL.Query().Get("confirm_id") != strconv.Itoa(id) {

@@ -268,16 +268,7 @@ func (s *Server) refillAccountCredit(ctx context.Context, account string) (float
 
 func (s *Server) runRefill(ctx context.Context, st *RefillState, resume bool) error {
 	ctx = refillContext(ctx)
-	s.mu.RLock()
-	active := false
-	for _, job := range s.jobs {
-		if job.Status == "running" || job.Status == "queued" {
-			active = true
-			break
-		}
-	}
-	s.mu.RUnlock()
-	if active {
+	if s.jobsBusyFor(refillTaskAccounts(*st)) {
 		return errors.New("已有实例运维任务正在运行，补号已暂停，请等待原任务结束")
 	}
 	st.LastCheck = time.Now().UTC()

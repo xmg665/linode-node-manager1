@@ -6,11 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"html/template"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -136,10 +138,18 @@ func (s *Server) browserLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	user, pass := r.PostForm.Get("username"), r.PostForm.Get("password")
 	remember := r.PostForm.Get("remember") == "on"
+	ip := clientIP(r)
+	if wait := s.logins().blocked(ip, time.Now()); wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		renderBrowserLogin(w, 429, user, fmt.Sprintf("登录失败次数过多，请 %d 分钟后再试。", int(wait.Minutes())+1), remember)
+		return
+	}
 	if !safeEqual(user, os.Getenv("ADMIN_USERNAME")) || !safeEqual(pass, os.Getenv("ADMIN_PASSWORD")) {
+		s.logins().fail(ip, time.Now())
 		renderBrowserLogin(w, 401, user, "账号或密码错误。", remember)
 		return
 	}
+	s.logins().succeed(ip)
 	nonce := make([]byte, 32)
 	if _, err := rand.Read(nonce); err != nil {
 		renderBrowserLogin(w, 500, user, "暂时无法建立登录会话，请重试。", remember)

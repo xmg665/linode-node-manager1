@@ -473,15 +473,14 @@ func (s *Server) ipChangePlanAPI(w http.ResponseWriter, r *http.Request) {
 	send(w, 200, map[string]any{"instance": instance, "bound_node_id": bound, "billing_notice": "直接给原机申请第二个公网 IPv4；Linode 通常要求先向 Support 申请额外 IPv4 配额，批准后才可 API 分配，额外 IP 可能收费。只有新 IP 通过连接验证后才释放旧 IP。"})
 }
 func (s *Server) ipChangeAPI(w http.ResponseWriter, r *http.Request) {
-	if !s.refillMu.TryRLock() {
-		fail(w, 409, "补号或账户运维正在运行，请等待")
-		return
-	}
-	defer s.refillMu.RUnlock()
 	account := r.URL.Query().Get("account_id")
 	id, err := strconv.Atoi(r.PathValue("id"))
 	if account == "" || err != nil || id <= 0 {
 		fail(w, 400, "请选择具体账号和实例")
+		return
+	}
+	if reason := s.accountOpBlocked(account); reason != "" {
+		fail(w, 409, reason)
 		return
 	}
 	var in struct {
