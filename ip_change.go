@@ -767,7 +767,9 @@ func (s *Server) pruneIPChangeRecords() {
 			continue
 		}
 		var op IPChange
-		if json.Unmarshal([]byte(value.Token), &op) != nil || live[op.Job.ID] || op.Job.Status == "queued" || op.Job.Status == "running" || (op.HelperID > 0 && !op.HelperCleaned) {
+		// A stored queued/running record that is not live was interrupted by a
+		// restart; it may be pruned like any finished record.
+		if json.Unmarshal([]byte(value.Token), &op) != nil || live[op.Job.ID] || (op.HelperID > 0 && !op.HelperCleaned) {
 			continue
 		}
 		finished = append(finished, record{key: key, id: op.Job.ID, at: ipJobTime(op.Job.ID)})
