@@ -100,3 +100,70 @@ func TestConfigImportRefusedWhileBusy(t *testing.T) {
 		t.Fatal("import ran while a job is running")
 	}
 }
+
+func setPool(t *testing.T, s *Server, entries []poolProxy) {
+	t.Helper()
+	raw, _ := json.Marshal(entries)
+	if err := s.saveRootPassword("proxy-pool", 0, "Proxy pool", string(raw)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConfigMergeKeepsLocalPoolDefaultTaskAndProxyOwnership(t *testing.T) {
+	src, _ := newRefillTestServer(t)
+	srcAccount, err := src.accounts.add("remote-only", strings.Repeat("r", 30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	setPool(t, src, []poolProxy{{ID: "pa", Name: "A", URL: "http://a.example:8080"}})
+	if err := src.saveProxyConfig(srcAccount.ID, "pool:pa"); err != nil {
+		t.Fatal(err)
+	}
+	remoteTask := RefillState{TaskID: defaultRefillTask, Name: "remote", Stage: "idle", Config: defaultRefillConfig()}
+	if err := src.saveRefill(&remoteTask, ""); err != nil {
+		t.Fatal(err)
+	}
+	w := apiRequest(newHandler(src), "POST", "/api/config/export", `{"passphrase":"backup-passphrase-1"}`)
+
+	dst, dstIDs := newRefillTestServer(t)
+	setPool(t, dst, []poolProxy{{ID: "pl", Name: "Local", URL: "http://local.example:8080"}})
+	if err := dst.saveProxyConfig(dstIDs[0], "pool:pl"); err != nil {
+		t.Fatal(err)
+	}
+	// Both fixtures bind "second" to the same endpoint; unbind locally so only
+	// the deliberate conflict below is tested.
+	if err := dst.clearProxyConfig(dstIDs[1]); err != nil {
+		t.Fatal(err)
+	}
+	localTask := RefillState{TaskID: defaultRefillTask, Name: "local", Stage: "ready", Config: defaultRefillConfig()}
+	if err := dst.saveRefill(&localTask, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Rename local accounts so their names do not clash with src's first/second.
+	dst.accounts.mu.Lock()
+	for id, a := range dst.accounts.accounts {
+		a.Name = "local-" + a.Name
+		dst.accounts.accounts[id] = a
+	}
+	dst.accounts.mu.Unlock()
+	r := apiRequest(newHandler(dst), "POST", "/api/config/import", importBody(t, w.Body.Bytes(), "backup-passphrase-1", "merge"))
+	if r.Code != 200 {
+		t.Fatal(r.Body.String())
+	}
+	if url, err := dst.proxyForRequest(dstIDs[0]); err != nil || !strings.Contains(url, "local.example") {
+		t.Fatal("local pool binding lost", url, err)
+	}
+	if url, err := dst.proxyForRequest(srcAccount.ID); err != nil || !strings.Contains(url, "a.example") {
+		t.Fatal("imported pool binding missing", url, err)
+	}
+	if st, _ := dst.loadRefill(); st.Name != "local" {
+		t.Fatal("local default task overwritten", st.Name)
+	}
+
+	// An import that binds a second account to an endpoint already owned locally is refused.
+	setPool(t, src, []poolProxy{{ID: "pa", Name: "A", URL: "http://local.example:8080"}})
+	w = apiRequest(newHandler(src), "POST", "/api/config/export", `{"passphrase":"backup-passphrase-1"}`)
+	if r := apiRequest(newHandler(dst), "POST", "/api/config/import", importBody(t, w.Body.Bytes(), "backup-passphrase-1", "merge")); r.Code != 409 {
+		t.Fatal("shared proxy endpoint imported", r.Code, r.Body.String())
+	}
+}

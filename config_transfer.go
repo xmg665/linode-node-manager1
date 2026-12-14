@@ -282,7 +282,7 @@ func (s *Server) configImportAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	backupDir := filepath.Join(filepath.Dir(s.credentials.file), "backups")
-	stamp := time.Now().UTC().Format("20060102-150405")
+	stamp := time.Now().UTC().Format("20060102-150405.000000000")
 	if err := os.MkdirAll(backupDir, 0o700); err != nil {
 		fail(w, 500, "无法创建备份目录，未导入")
 		return
@@ -312,8 +312,30 @@ func (s *Server) configImportAPI(w http.ResponseWriter, r *http.Request) {
 	for _, a := range payload.Accounts {
 		nextAccounts[a.ID] = a
 	}
+	skipped := []string{}
 	for _, c := range payload.Credentials {
+		if in.Mode == "merge" {
+			if c.ID == refillTaskKey(defaultRefillTask) {
+				// Every panel has its own default task under the same key.
+				if _, exists := oldCredentials[c.ID]; exists {
+					skipped = append(skipped, "默认补机任务（保留本机的）")
+					continue
+				}
+			}
+			if c.ID == "proxy-pool/0" {
+				merged, err := mergeProxyPools(oldCredentials[c.ID].Token, c.Token)
+				if err != nil {
+					fail(w, 400, err.Error())
+					return
+				}
+				c.Token = merged
+			}
+		}
 		nextCredentials[c.ID] = c
+	}
+	if err := checkImportedCredentials(nextCredentials); err != nil {
+		fail(w, 409, err.Error()+"；未导入")
+		return
 	}
 	s.accounts.accounts = nextAccounts
 	if err := s.accounts.saveLocked(); err != nil {
@@ -336,5 +358,58 @@ func (s *Server) configImportAPI(w http.ResponseWriter, r *http.Request) {
 	s.status = map[int]Snapshot{}
 	s.accountStatus = map[string]Snapshot{}
 	s.mu.Unlock()
-	send(w, 200, map[string]any{"imported": true, "mode": in.Mode, "accounts": len(payload.Accounts), "credentials": len(payload.Credentials), "backup": fmt.Sprintf("%s/%s-*", backupDir, stamp)})
+	send(w, 200, map[string]any{"imported": true, "mode": in.Mode, "accounts": len(payload.Accounts), "credentials": len(payload.Credentials), "skipped": skipped, "backup": fmt.Sprintf("%s/%s-*", backupDir, stamp)})
+}
+
+// mergeProxyPools combines pool entries by ID, so local bindings to entries
+// that are not in the imported file keep working.
+func mergeProxyPools(local, imported string) (string, error) {
+	var mine, theirs []poolProxy
+	if local != "" && json.Unmarshal([]byte(local), &mine) != nil {
+		return "", errors.New("本机代理池记录损坏，未导入")
+	}
+	if json.Unmarshal([]byte(imported), &theirs) != nil {
+		return "", errors.New("配置文件中的代理池无效")
+	}
+	index := map[string]int{}
+	for i, entry := range mine {
+		index[entry.ID] = i
+	}
+	for _, entry := range theirs {
+		if i, ok := index[entry.ID]; ok {
+			mine[i] = entry
+			continue
+		}
+		index[entry.ID] = len(mine)
+		mine = append(mine, entry)
+	}
+	raw, err := json.Marshal(mine)
+	return string(raw), err
+}
+
+// checkImportedCredentials enforces the invariants that normal writes keep:
+// one account per proxy endpoint and no two refill tasks owning one account
+// or domain.
+func checkImportedCredentials(records map[string]storedAccount) error {
+	store := &accountStore{accounts: records}
+	for endpoint, owners := range proxyOwnershipLocked(store) {
+		if len(owners) > 1 {
+			return fmt.Errorf("代理 %s 会同时绑定多个账号", endpoint)
+		}
+	}
+	for key, record := range records {
+		id, ok := storedRefillTask(key)
+		if !ok {
+			continue
+		}
+		var st RefillState
+		if json.Unmarshal([]byte(record.Token), &st) != nil {
+			return errors.New("补机任务记录损坏")
+		}
+		st.TaskID = id
+		if err := checkRefillOwnersLocked(store, st); err != nil {
+			return err
+		}
+	}
+	return nil
 }
