@@ -254,6 +254,7 @@ func (s *Server) replaceIPFromBoot(ctx context.Context, account string, instance
 	if oldIP == "" {
 		return Instance{}, nil, errors.New("开机后没有可更换的公网 IPv4")
 	}
+	s.pruneIPChangeRecords()
 	jobID := "ip-boot-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	op := &IPChange{Job: Job{ID: jobID, Kind: "ip_change", Status: "queued", InstanceID: instance.ID, AccountID: account, OldIP: oldIP}, Original: instance, CheckPort: port, ChinaProbe: true, ChinaProvider: provider, UseProxy: useProxy}
 	if s.credentials != nil {

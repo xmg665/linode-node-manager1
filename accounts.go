@@ -389,6 +389,10 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "账号正在换 IP，请等待临时实例清理完成")
 		return
 	}
+	if status, err := s.refillAccountInUse(id); err != nil {
+		fail(w, status, err.Error()+"，未删除；请先从任务中移除")
+		return
+	}
 	if id == "legacy" {
 		if !s.legacyEnabled() {
 			fail(w, 404, "Account not found")

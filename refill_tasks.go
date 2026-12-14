@@ -738,9 +738,57 @@ func (s *Server) refillTaskActionAPI(w http.ResponseWriter, r *http.Request) {
 	st.QueuedAt = time.Now().UTC()
 	st.NextRunAt = time.Time{}
 	st.Stage = "queued"
+	if action == "boot" {
+		// A manual boot starts a fresh IP-retry count; automatic rounds keep counting.
+		st.IPAttempts = 0
+	}
 	if err = s.saveRefill(&st, "操作已排队："+action); err != nil {
 		refillTaskFailure(w, err)
 		return
 	}
 	send(w, 202, map[string]any{"task_id": id, "status": "queued", "status_url": taskStatusURL(id)})
+}
+
+// refillAccountInUse reports whether any refill task still owns or queues the
+// account. Removing it would leave that task unable to check or recover.
+func (s *Server) refillAccountInUse(account string) (int, error) {
+	if s.credentials == nil {
+		return 0, nil
+	}
+	tasks, err := s.listRefillTasks()
+	if err != nil {
+		return 500, errors.New("无法核对补机任务占用")
+	}
+	for _, task := range tasks {
+		if refillClaimedAccounts(task)[account] {
+			return 409, fmt.Errorf("账号 %s 正被补机任务 %s 占用", account, task.Name)
+		}
+		for _, queued := range task.Config.Accounts {
+			if queued == account {
+				return 409, fmt.Errorf("账号 %s 仍在补机任务 %s 的账号队列中", account, task.Name)
+			}
+		}
+	}
+	return 0, nil
+}
+
+// refillInstanceInUse reports the task that serves traffic from, is creating,
+// or retired the instance. Deleting it outside the task breaks recovery.
+func (s *Server) refillInstanceInUse(account string, id int) (string, error) {
+	if s.credentials == nil {
+		return "", nil
+	}
+	tasks, err := s.listRefillTasks()
+	if err != nil {
+		return "", errors.New("无法核对补机任务占用")
+	}
+	for _, task := range tasks {
+		if task.CurrentAccount == account && task.CurrentID == id {
+			return task.Name, nil
+		}
+		if task.Pending != nil && task.Pending.Account == account && task.Pending.ID == id {
+			return task.Name, nil
+		}
+	}
+	return "", nil
 }

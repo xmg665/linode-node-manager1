@@ -124,6 +124,13 @@ func (s *Server) deleteInstance(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "原机正在换 IP，请等待")
 		return
 	}
+	if task, err := s.refillInstanceInUse(account, id); err != nil {
+		fail(w, 500, err.Error()+"，未删除")
+		return
+	} else if task != "" {
+		fail(w, 409, "该实例是补机任务 "+task+" 的当前或待建实例，未删除；请先在补号页面改绑")
+		return
+	}
 	_, status, err := s.linodeFor(r.Context(), account, "DELETE", "/linode/instances/"+strconv.Itoa(id), nil)
 	if err != nil {
 		fail(w, 502, "Deletion result unknown. Refresh the instance list before retrying.")
