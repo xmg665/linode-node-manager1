@@ -271,11 +271,11 @@ func TestRefillAuthValidationAndConflict(t *testing.T) {
 		t.Fatal("concurrent run accepted")
 	}
 	rt.mu.Unlock()
-	s.refillMu.Lock()
+	s.markRefillBusy(map[string]bool{ids[0]: true}, 1)
 	if w = apiRequest(h, "DELETE", "/api/accounts/"+ids[0], "{}"); w.Code != 409 {
 		t.Fatal("account deleted during refill")
 	}
-	s.refillMu.Unlock()
+	s.markRefillBusy(map[string]bool{ids[0]: true}, -1)
 }
 func TestRefillRestartNeverReplaysMutation(t *testing.T) {
 	s, ids := newRefillTestServer(t)

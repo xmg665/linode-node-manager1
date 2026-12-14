@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,6 +30,10 @@ type Server struct {
 	linodeHook         func(context.Context, string, string, string, io.Reader) ([]byte, int, error)
 	refillWaitPort     func(context.Context, string, int, int) (Instance, error)
 	refillMu           sync.RWMutex
+	refillBusy         map[string]int
+	maintenance        atomic.Bool
+	loginOnce          sync.Once
+	loginLimits        *loginLimiter
 	egressLookup       func(context.Context, string) (string, error)
 	egressLookupIPv6   func(context.Context, string) (string, error)
 	wp2Mu              sync.Mutex
@@ -132,6 +137,15 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 		pass := os.Getenv("ADMIN_PASSWORD")
 		authorized := false
 		isBearer := false
+		ip := clientIP(r)
+		credentialed := r.Header.Get("Authorization") != ""
+		if credentialed {
+			if wait := s.logins().blocked(ip, time.Now()); wait > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+				fail(w, 429, "登录失败次数过多，请稍后再试")
+				return
+			}
+		}
 		if v := r.Header.Get("Authorization"); bearer != "" && strings.HasPrefix(v, "Bearer ") {
 			authorized = safeEqual(v, "Bearer "+bearer)
 			isBearer = authorized
@@ -139,6 +153,9 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			authorized = safeEqual(u, user) && safeEqual(p, pass)
 		} else if r.Header.Get("Authorization") == "" {
 			authorized = validBrowserSession(r)
+		}
+		if credentialed && !authorized {
+			s.logins().fail(ip, time.Now())
 		}
 		if !authorized {
 			if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/api/") {
@@ -577,14 +594,13 @@ func (s *Server) monitorRefreshAPI(w http.ResponseWriter, r *http.Request) {
 	send(w, 200, next)
 }
 func (s *Server) install(w http.ResponseWriter, r *http.Request) {
-	if !s.refillMu.TryRLock() {
-		fail(w, 409, "补号或账户运维正在运行，请等待")
-		return
-	}
-	defer s.refillMu.RUnlock()
 	accountID := r.URL.Query().Get("account_id")
 	if accountID == "" {
 		accountID = "legacy"
+	}
+	if reason := s.accountOpBlocked(accountID); reason != "" {
+		fail(w, 409, reason)
+		return
 	}
 	if _, err := s.accountToken(accountID); err != nil {
 		fail(w, 400, "Unknown or unconfigured Linode account")
@@ -886,11 +902,10 @@ func newHandler(s *Server) http.Handler {
 		send(w, 200, v)
 	}))
 	mux.HandleFunc("POST /api/instances/{id}/{action}", s.auth(func(w http.ResponseWriter, r *http.Request) {
-		if !s.refillMu.TryRLock() {
-			fail(w, 409, "补号任务正在运行")
+		if reason := s.accountOpBlocked(r.URL.Query().Get("account_id")); reason != "" {
+			fail(w, 409, reason)
 			return
 		}
-		defer s.refillMu.RUnlock()
 		id, e := strconv.Atoi(r.PathValue("id"))
 		action := r.PathValue("action")
 		if e != nil || id <= 0 || (action != "boot" && action != "shutdown" && action != "reboot") {
@@ -944,6 +959,9 @@ func main() {
 	mux := newHandler(s)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	s.loadJobs()
+	go s.jobPersister(ctx)
+	go s.heartbeat(ctx)
 	go s.refillScheduler(ctx)
 	// The dashboard's CPU/RAM/Disk cards depend on this poller. Start it by
 	// default; deployments can still opt out explicitly for constrained hosts.

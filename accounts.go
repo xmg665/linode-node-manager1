@@ -369,16 +369,15 @@ func (s *Server) accountBilling(w http.ResponseWriter, r *http.Request) {
 	})
 }
 func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
-	if !s.refillMu.TryRLock() {
-		fail(w, 409, "补号或账户运维正在运行，请等待")
-		return
-	}
-	defer s.refillMu.RUnlock()
 	if s.accounts == nil {
 		fail(w, 503, "Account storage unavailable")
 		return
 	}
 	id := r.PathValue("id")
+	if reason := s.accountOpBlocked(id); reason != "" {
+		fail(w, 409, reason)
+		return
+	}
 	s.mu.RLock()
 	busy := false
 	for _, job := range s.jobs {

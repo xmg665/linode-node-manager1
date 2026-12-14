@@ -255,10 +255,12 @@ func (s *Server) maintenanceLock() (func(), error) {
 	}
 	s.refillTasksMu.Unlock()
 	locked := []*refillTaskRuntime{}
+	s.maintenance.Store(true)
 	release := func() {
 		for _, rt := range locked {
 			rt.mu.Unlock()
 		}
+		s.maintenance.Store(false)
 		s.refillMu.Unlock()
 	}
 	for _, rt := range runtimes {

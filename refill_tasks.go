@@ -292,6 +292,9 @@ func (s *Server) executeRefillTask(parent context.Context, id string, rt *refill
 	if action == "" {
 		return
 	}
+	busy := refillTaskAccounts(st)
+	s.markRefillBusy(busy, 1)
+	defer s.markRefillBusy(busy, -1)
 	st.QueuedAction = ""
 	st.NextRunAt = time.Time{}
 	st.Operation = action
@@ -381,21 +384,15 @@ func (s *Server) refillTaskTick(ctx context.Context) {
 			rt.mu.Unlock()
 		}
 	}
-	s.mu.RLock()
-	legacyBusy := false
-	for _, job := range s.jobs {
-		if job.Status == "queued" || job.Status == "running" {
-			legacyBusy = true
-			break
-		}
-	}
-	s.mu.RUnlock()
-	if legacyBusy {
-		return
-	}
 	sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].QueuedAt.Before(tasks[j].QueuedAt) })
 	for _, st := range tasks {
 		if st.QueuedAction == "" || st.NextRunAt.After(now) {
+			continue
+		}
+		// Only installs, boots or IP changes on this task's own accounts hold
+		// it back; work on unrelated accounts no longer blocks paid operations.
+		accounts := refillTaskAccounts(st)
+		if s.jobsBusyFor(accounts) {
 			continue
 		}
 		rt := s.refillRuntime(st.TaskID)
@@ -406,21 +403,10 @@ func (s *Server) refillTaskTick(ctx context.Context) {
 			rt.mu.Unlock()
 			return
 		}
-		// Legacy handlers hold a shared operation lock while publishing their job.
-		// Recheck after taking the exclusive lock to close that publication race.
-		s.mu.RLock()
-		published := false
-		for _, job := range s.jobs {
-			if job.Status == "queued" || job.Status == "running" {
-				published = true
-				break
-			}
-		}
-		s.mu.RUnlock()
-		if published {
+		if s.maintenance.Load() || s.jobsBusyFor(accounts) {
 			s.refillMu.Unlock()
 			rt.mu.Unlock()
-			return
+			continue
 		}
 		s.refillTasksMu.Lock()
 		rt.starting = true
@@ -792,4 +778,76 @@ func (s *Server) refillInstanceInUse(account string, id int) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// refillTaskAccounts lists every account a task may touch while it runs.
+func refillTaskAccounts(st RefillState) map[string]bool {
+	accounts := map[string]bool{}
+	for _, account := range st.Config.Accounts {
+		accounts[account] = true
+	}
+	if st.CurrentAccount != "" {
+		accounts[st.CurrentAccount] = true
+	}
+	if st.Pending != nil && st.Pending.Account != "" {
+		accounts[st.Pending.Account] = true
+	}
+	for _, old := range st.Retired {
+		if old.Account != "" {
+			accounts[old.Account] = true
+		}
+	}
+	return accounts
+}
+
+func jobAccount(job Job) string {
+	if job.AccountID == "" {
+		return "legacy"
+	}
+	return job.AccountID
+}
+
+// jobsBusyFor reports a queued or running install, boot or IP-change job on
+// any of the accounts.
+func (s *Server) jobsBusyFor(accounts map[string]bool) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, job := range s.jobs {
+		if (job.Status == "queued" || job.Status == "running") && accounts[jobAccount(job)] {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) markRefillBusy(accounts map[string]bool, delta int) {
+	s.refillTasksMu.Lock()
+	defer s.refillTasksMu.Unlock()
+	if s.refillBusy == nil {
+		s.refillBusy = map[string]int{}
+	}
+	for account := range accounts {
+		s.refillBusy[account] += delta
+		if s.refillBusy[account] <= 0 {
+			delete(s.refillBusy, account)
+		}
+	}
+}
+
+// accountOpBlocked returns why a manual operation on the account must wait,
+// or "" when it may run. Only a refill task that uses this account, or a
+// panel update / config import, blocks it.
+func (s *Server) accountOpBlocked(account string) string {
+	if account == "" {
+		account = "legacy"
+	}
+	if s.maintenance.Load() {
+		return "面板正在更新或导入配置，请稍后再试"
+	}
+	s.refillTasksMu.Lock()
+	defer s.refillTasksMu.Unlock()
+	if s.refillBusy[account] > 0 {
+		return "该账号的补号任务正在运行，请等待或先暂停任务"
+	}
+	return ""
 }
