@@ -74,6 +74,15 @@ docker compose --profile public logs --tail=100 caddy manager
 
 可选：`MONITOR_ENABLED=true`、`MONITOR_INTERVAL=60`、`TG_BOT_TOKEN`、`TG_CHAT_ID`。
 
+## 在线更新与配置备份
+
+首页“更新 / 备份”区域：
+
+- **在线更新**：点“检查更新”读取 `UPDATE_REPO`（默认 `xmg665/linode-node-manager1`）的最新 GitHub Release。确认后下载对应架构的 `linode-node-manager-linux-<arch>.tar.gz`，按 `SHA256SUMS` 校验，运行 `-version` 自检，通过后放到 `UPDATE_DIR`（默认 `/data/bin`，在数据卷里），然后面板自动重启到新版本。补号、安装、换 IP 运行时拒绝更新。启动时只有下载版本比镜像自带版本新才会使用下载版本，所以重新 `docker compose build` 出更新的代码不会被旧下载覆盖。
+- **发布新版本**：先把 `version.go` 的 `appVersion` 改成新版本并合并到 main，再推送 `release/vX.Y.Z` 分支，Release 工作流会检查两者一致后发布。
+- **导出配置**：输入口令导出加密文件（PBKDF2-SHA256 + AES-GCM），包含账号 Token、代理池、Root 密码、DNS Key、Telegram、国内探测和补号任务；不包含 `.env` 和换 IP 历史。
+- **导入配置**：合并（同 ID 记录覆盖，账号重名但不是同一账号时拒绝）或覆盖（替换全部，保留换 IP 历史）。导入前自动备份当前加密文件到数据目录 `backups/`，导入的补号任务一律停用。
+
 ## 直接编译
 ```bash
 go build -o linode-node-manager .
