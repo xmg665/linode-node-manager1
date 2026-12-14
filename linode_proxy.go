@@ -88,7 +88,7 @@ func proxyOwnershipLocked(store *accountStore) map[string][]string {
 	}
 	owners := map[string][]string{}
 	for key, record := range store.accounts {
-		if !strings.HasPrefix(key, "linode-proxy-") || strings.HasPrefix(key, "linode-proxy-enabled-") || !strings.HasSuffix(key, "/0") {
+		if !isProxyBindingKey(key) {
 			continue
 		}
 		raw := record.Token
@@ -397,4 +397,10 @@ func (s *Server) clearProxyConfig(account string) error {
 		return err
 	}
 	return nil
+}
+
+// isProxyBindingKey matches linode-proxy-<account>/0 but not the per-account
+// enabled or mode settings stored next to it.
+func isProxyBindingKey(key string) bool {
+	return strings.HasPrefix(key, "linode-proxy-") && strings.HasSuffix(key, "/0") && !strings.HasPrefix(key, "linode-proxy-enabled-") && !strings.HasPrefix(key, "linode-proxy-mode-")
 }

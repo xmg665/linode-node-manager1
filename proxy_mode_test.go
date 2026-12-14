@@ -58,3 +58,21 @@ func TestPerAccountProxyMode(t *testing.T) {
 		t.Fatal("always mode allowed without a bound proxy")
 	}
 }
+
+func TestBulkUnbindResetsProxyMode(t *testing.T) {
+	s, ids := newRefillTestServer(t)
+	h := newHandler(s)
+	setPool(t, s, []poolProxy{{ID: "p1", Name: "P", URL: "http://pool.example:8080"}})
+	if w := apiRequest(h, "PUT", "/api/account-pool/bindings", `{"bindings":[{"account_id":"`+ids[0]+`","proxy_id":"p1"}]}`); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	if w := apiRequest(h, "PUT", "/api/linode/proxy?account_id="+ids[0], `{"mode":"always"}`); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	if w := apiRequest(h, "PUT", "/api/account-pool/bindings", `{"bindings":[{"account_id":"`+ids[0]+`","proxy_id":""}]}`); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	if s.proxyMode(ids[0]) != "manual" {
+		t.Fatal("unbinding left the account in always-proxy mode")
+	}
+}

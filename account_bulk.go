@@ -226,7 +226,7 @@ func (s *Server) accountBulkBindingsAPI(w http.ResponseWriter, r *http.Request) 
 	}
 	// Reject endpoint reuse by accounts outside this batch.
 	for account, record := range store.accounts {
-		if !strings.HasPrefix(account, "linode-proxy-") || !strings.HasSuffix(account, "/0") {
+		if !isProxyBindingKey(account) {
 			continue
 		}
 		owner := strings.TrimSuffix(strings.TrimPrefix(account, "linode-proxy-"), "/0")
@@ -250,19 +250,19 @@ func (s *Server) accountBulkBindingsAPI(w http.ResponseWriter, r *http.Request) 
 	for _, binding := range in.Bindings {
 		key := "linode-proxy-" + binding.AccountID + "/0"
 		enabledKey := "linode-proxy-enabled-" + binding.AccountID + "/0"
-		if old, ok := store.accounts[key]; ok {
-			keys[key] = old
-		} else {
-			keys[key] = storedAccount{}
-		}
-		if old, ok := store.accounts[enabledKey]; ok {
-			keys[enabledKey] = old
-		} else {
-			keys[enabledKey] = storedAccount{}
+		modeKey := "linode-proxy-mode-" + binding.AccountID + "/0"
+		for _, k := range []string{key, enabledKey, modeKey} {
+			if old, ok := store.accounts[k]; ok {
+				keys[k] = old
+			} else {
+				keys[k] = storedAccount{}
+			}
 		}
 		if binding.ProxyID == "" {
+			// Without a proxy an "always" mode would block every request.
 			delete(store.accounts, key)
 			delete(store.accounts, enabledKey)
+			delete(store.accounts, modeKey)
 		} else {
 			store.accounts[key] = storedAccount{ID: key, Name: "Linode API proxy", Token: "pool:" + binding.ProxyID}
 			store.accounts[enabledKey] = storedAccount{ID: enabledKey, Name: "Proxy enabled", Token: "true"}
