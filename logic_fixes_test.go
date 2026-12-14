@@ -123,3 +123,27 @@ func TestRefillShutdownPolicyNeverStopsTheNewInstance(t *testing.T) {
 		t.Fatalf("shutdowns=%d retired=%v current=%d", shutdowns, st.Retired, st.CurrentID)
 	}
 }
+
+func TestInterruptedIPChangeRecordsArePruned(t *testing.T) {
+	s, _ := newRefillTestServer(t)
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC).UnixNano()
+	for i := 0; i < ipChangeRecordsKept+5; i++ {
+		op := &IPChange{Job: Job{ID: "ip-" + strconv.FormatInt(base+int64(i), 36), Kind: "ip_change", Status: "running"}}
+		if err := s.saveIPChange(op); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.mu.Lock()
+	s.jobs = map[string]Job{} // simulate a restart: nothing is live
+	s.mu.Unlock()
+	s.pruneIPChangeRecords()
+	count := 0
+	for key := range s.credentials.accounts {
+		if strings.HasPrefix(key, "ip-job-") {
+			count++
+		}
+	}
+	if count != ipChangeRecordsKept {
+		t.Fatalf("interrupted records kept: %d", count)
+	}
+}

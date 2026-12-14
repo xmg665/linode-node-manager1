@@ -356,7 +356,10 @@ func (s *Server) systemUpdateAPI(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(time.Second) // let the browser read the restarting state
 		restart := s.restartInto
 		if restart == nil {
-			restart = func(path string) error { return syscall.Exec(path, []string{path}, os.Environ()) }
+			restart = func(path string) error {
+				args := append([]string{path}, os.Args[1:]...)
+				return syscall.Exec(path, args, os.Environ())
+			}
 		}
 		if err := restart(path); err != nil {
 			unlock()
